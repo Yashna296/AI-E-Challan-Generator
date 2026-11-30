@@ -36,4 +36,4 @@ for violation, fine in breakdown.items():
     print(violation, ":", fine)
 
 print("----------------------")
-print("TOTAL FINE: ₹", total)
+print("TOTAL FINE: Rs.", total)

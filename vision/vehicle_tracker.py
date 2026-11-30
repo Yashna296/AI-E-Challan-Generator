@@ -23,6 +23,23 @@ class VehicleTracker:
         self.lane_width_meters = 3.5
         self.lane_width_pixels = lane_width_pixels
 
+        # Typical real-world (width, height) in metres. Used to
+        # estimate the image scale around each vehicle when no
+        # lane calibration is given.
+        self.vehicle_sizes = {
+            "Car": (1.8, 1.5),
+            "Motorcycle": (0.8, 1.1),
+            "Bus": (2.5, 3.2),
+            "Truck": (2.5, 3.0)
+        }
+
+        # Speed is measured over this many seconds of movement,
+        # which averages out frame-to-frame box jitter.
+        self.speed_window = 1.0
+
+        # Faster readings are treated as tracking errors (ID switch)
+        self.max_speed = 200
+
         self.vehicle_positions = {}
         self.vehicle_speeds = {}
 
@@ -94,54 +111,85 @@ class VehicleTracker:
 
         return intersection / union
 
+    def get_pixels_per_meter(self, box, vehicle_type):
+
+        if self.lane_width_pixels:
+            return self.lane_width_pixels / self.lane_width_meters
+
+        real_width, real_height = self.vehicle_sizes[vehicle_type]
+
+        x1, y1, x2, y2 = box
+
+        # A box can only appear larger than the vehicle's real
+        # width/height (side views add length, high cameras add
+        # the roof), so the smaller estimate is the reliable one.
+        return max(
+            1e-6,
+            min(
+                (x2 - x1) / real_width,
+                (y2 - y1) / real_height
+            )
+        )
+
     def calculate_vehicle_speed(
-        self, track_id, current_position, current_time
+        self, track_id, box, vehicle_type, current_time
     ):
 
         if track_id is None:
             return None
 
-        previous = self.vehicle_positions.get(track_id)
+        history = self.vehicle_positions.setdefault(track_id, [])
 
-        self.vehicle_positions[track_id] = (
-            current_position,
-            current_time
-        )
+        history.append((
+            self.get_vehicle_center(box),
+            current_time,
+            self.get_pixels_per_meter(box, vehicle_type)
+        ))
 
-        if previous is None:
-            return None
-
-        previous_position, previous_time = previous
-
-        elapsed_time = current_time - previous_time
-
-        if elapsed_time <= 0:
-            return None
-
-        pixel_distance = self.calculate_distance(
-            previous_position,
-            current_position
-        )
-
-        if not self.lane_width_pixels:
-            return None
-
-        meters_per_pixel = (
-            self.lane_width_meters / self.lane_width_pixels
-        )
-
-        distance_meters = pixel_distance * meters_per_pixel
-
-        speed = (distance_meters / elapsed_time) * 3.6
+        # Keep just over speed_window seconds of history
+        while (
+            len(history) > 2
+            and current_time - history[1][1] >= self.speed_window
+        ):
+            history.pop(0)
 
         old_speed = self.vehicle_speeds.get(track_id)
 
+        start_position, start_time, _ = history[0]
+
+        elapsed_time = current_time - start_time
+
+        # Not enough movement history yet for a stable reading
+        if elapsed_time < self.speed_window * 0.5:
+            return old_speed
+
+        pixel_distance = self.calculate_distance(
+            start_position,
+            history[-1][0]
+        )
+
+        pixels_per_meter = (
+            sum(entry[2] for entry in history) / len(history)
+        )
+
+        distance_meters = pixel_distance / pixels_per_meter
+
+        speed = (distance_meters / elapsed_time) * 3.6
+
+        if speed > self.max_speed:
+            # Most likely the ID jumped to another vehicle;
+            # restart this track's history from the current point.
+            self.vehicle_positions[track_id] = [history[-1]]
+            return old_speed
+
         if old_speed is not None:
-            speed = 0.7 * old_speed + 0.3 * speed
+            speed = 0.6 * old_speed + 0.4 * speed
+
+        speed = round(speed, 1)
 
         self.vehicle_speeds[track_id] = speed
 
-        return round(speed, 2)
+        return speed
 
     def get_stable_id(
         self, box, vehicle_type, tracker_id, frame_number
@@ -306,7 +354,8 @@ class VehicleTracker:
 
                 speed = self.calculate_vehicle_speed(
                     stable_id,
-                    position,
+                    vehicle_box,
+                    vehicle_type,
                     timestamp
                 )
 
@@ -323,7 +372,7 @@ class VehicleTracker:
                 label = f"{vehicle_type} ID:{stable_id}"
 
                 if speed is not None:
-                    label += f" {speed} km/h"
+                    label += f" {speed:.0f} km/h"
 
                 # Green by default; violation colouring is applied later
                 cv2.rectangle(
@@ -419,6 +468,9 @@ class VehicleTracker:
             label = (
                 f"Bike ID:{vehicle['id']} - {status_label}"
             )
+
+            if vehicle.get("speed") is not None:
+                label += f" {vehicle['speed']:.0f} km/h"
 
             cv2.putText(
                 frame,

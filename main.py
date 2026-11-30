@@ -4,6 +4,11 @@ from tkinter import filedialog, messagebox
 import cv2
 import threading
 import queue
+from datetime import datetime
+import warnings
+
+# EasyOCR triggers a harmless torch deprecation warning on load
+warnings.filterwarnings("ignore", message=".*quantize_per_tensor.*")
 
 from PIL import Image, ImageTk
 
@@ -535,14 +540,33 @@ class EChallanApp:
                         summary.get("triple_riding", False)
                     )
 
-                    # Speed is not automatically confirmed yet.
-                    self.overspeeding.set(False)
+                    self.overspeeding.set(
+                        summary.get("overspeeding", False)
+                    )
 
                     self.show_plate_results()
+
+                    top_speed = summary.get("top_speed")
+
+                    speed_text = (
+                        f"{top_speed:.0f} km/h"
+                        if top_speed is not None
+                        else "Not measured"
+                    )
 
                     messagebox.showinfo(
                         "Video Completed",
                         f"AI video processing completed!\n\n"
+                        f"Plates detected: {len(self.detected_plates)}\n"
+                        f"Without helmet: "
+                        f"{summary.get('without_helmet', 0)}\n"
+                        f"Triple riding: "
+                        f"{'YES' if self.triple_riding.get() else 'NO'}\n"
+                        f"Top speed (approx.): {speed_text}\n"
+                        f"Overspeeding (> {summary.get('speed_limit')} km/h): "
+                        f"{summary.get('overspeeding_count', 0)} vehicle(s)\n\n"
+                        f"Please review the checkboxes before "
+                        f"generating the challan.\n\n"
                         f"Processed video saved at:\n{output_path}"
                     )
 
@@ -728,12 +752,14 @@ class EChallanApp:
 
         violations = []
 
+        detection_time = datetime.now().strftime("%d-%m-%Y %H:%M:%S")
+
         for violation_type in selected_violations:
 
             violation = Violation(
                 registration_number,
                 violation_type,
-                "Recorded during demonstration",
+                detection_time,
                 evidence_path
             )
 

@@ -1,6 +1,7 @@
 
 import cv2
 from ultralytics import YOLO
+from huggingface_hub import hf_hub_download
 
 
 class HelmetDetector:
@@ -9,9 +10,12 @@ class HelmetDetector:
 
         print("Loading helmet detection model...")
 
-        self.model = YOLO(
-            "/Users/yashna/.cache/huggingface/hub/models--iam-tsr--yolov8n-helmet-detection/snapshots/59b68b03b60314badb0c19ebcc3b95baa8241cf8/best.pt"
+        model_path = hf_hub_download(
+            repo_id="iam-tsr/yolov8n-helmet-detection",
+            filename="best.pt"
         )
+
+        self.model = YOLO(model_path)
 
         self.class_names = self.model.names
         print("Helmet model classes:", self.class_names)
