@@ -1,14 +1,31 @@
+import os
+import sys
+import subprocess
+
+# Always run with the project's virtual environment when it exists,
+# so `python main.py` works from any Python installation.
+VENV_PYTHON = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    ".venv",
+    "Scripts" if sys.platform.startswith("win") else "bin",
+    "python.exe" if sys.platform.startswith("win") else "python"
+)
+
+if (
+    os.path.exists(VENV_PYTHON)
+    and os.path.normcase(sys.prefix) != os.path.normcase(
+        os.path.dirname(os.path.dirname(VENV_PYTHON))
+    )
+):
+    sys.exit(subprocess.call([VENV_PYTHON] + sys.argv))
 
 import tkinter as tk
-from tkinter import filedialog, messagebox
+import tkinter.font as tkfont
+from tkinter import ttk, filedialog, messagebox
 import cv2
 import threading
 import queue
 from datetime import datetime
-import warnings
-
-# EasyOCR triggers a harmless torch deprecation warning on load
-warnings.filterwarnings("ignore", message=".*quantize_per_tensor.*")
 
 from PIL import Image, ImageTk
 
@@ -23,18 +40,66 @@ from vision.challan import Challan
 from vision.rider_helmet_detector import RiderHelmetDetector
 
 
+# Colours taken from Indian road signage
+WORKSPACE = "#E6EAF0"   # concrete grey background
+PANEL = "#FFFFFF"
+INK = "#1B2230"
+MUTED = "#5B6575"
+LINE = "#C9D0DA"
+SIGN_BLUE = "#1D4F91"   # informatory sign blue
+SIGN_BLUE_DARK = "#163D72"
+VIOLATION = "#C62828"
+OK = "#2E7D32"
+WAITING = "#B26A00"
+ASPHALT = "#2A2E35"     # evidence viewer
+
+VIOLATIONS = [
+    ("no_helmet", "No helmet"),
+    ("triple_riding", "Triple riding"),
+    ("overspeeding", "Overspeeding")
+]
+
+
+def pick_font(*names):
+
+    available = set(tkfont.families())
+
+    for name in names:
+        if name in available:
+            return name
+
+    return "TkDefaultFont"
+
+
+def format_rupees(amount):
+
+    return f"Rs. {amount:,}"
+
+
 class EChallanApp:
 
     def __init__(self, root):
 
         self.root = root
+
+        self.root.title("E-Challan Generator")
+        self.root.geometry("1200x720")
+        self.root.minsize(1020, 640)
+        self.root.configure(bg=WORKSPACE)
+
+        self.display_font = pick_font(
+            "Bahnschrift SemiBold", "Bahnschrift",
+            "DIN Alternate", "Helvetica Neue", "Arial"
+        )
+        self.plate_font = pick_font(
+            "Bahnschrift SemiBold Condensed", "Bahnschrift",
+            "DIN Condensed", "Arial Narrow", "Arial"
+        )
+        self.body_font = pick_font(
+            "Segoe UI", "SF Pro Text", "Helvetica Neue", "Arial"
+        )
+
         self.rider_helmet_detector = RiderHelmetDetector()
-
-        self.root.title("E-Challan Ticket Generator")
-        self.root.geometry("1100x950")
-        self.root.minsize(1000, 850)
-        self.root.configure(bg="#101827")
-
         self.detector = PlateDetector()
         self.ocr = OCRReader()
 
@@ -59,177 +124,380 @@ class EChallanApp:
 
         self.root.protocol("WM_DELETE_WINDOW", self.close_app)
 
+    # ---------------------------------------
+    # INTERFACE
+    # ---------------------------------------
+
+    def font(self, size, family=None, weight="normal"):
+
+        return (family or self.body_font, size, weight)
+
+    def make_button(self, parent, text, command, primary=True):
+
+        background = SIGN_BLUE if primary else PANEL
+        foreground = "white" if primary else SIGN_BLUE
+
+        return tk.Button(
+            parent,
+            text=text,
+            command=command,
+            font=self.font(11, weight="bold"),
+            bg=background,
+            fg=foreground,
+            activebackground=SIGN_BLUE_DARK if primary else WORKSPACE,
+            activeforeground="white" if primary else SIGN_BLUE,
+            disabledforeground="#EEF1F5" if primary else "#9AA3B0",
+            relief="flat",
+            highlightthickness=0 if primary else 1,
+            highlightbackground=SIGN_BLUE,
+            bd=0 if primary else 1,
+            padx=18,
+            pady=9,
+            cursor="hand2"
+        )
+
     def create_interface(self):
 
-        title = tk.Label(
-            self.root,
-            text="E-CHALLAN TICKET GENERATOR",
-            font=("Arial", 25, "bold"),
-            bg="#101827",
-            fg="white"
+        style = ttk.Style()
+        style.theme_use("clam")
+        style.configure(
+            "Signal.Horizontal.TProgressbar",
+            troughcolor=LINE,
+            background=SIGN_BLUE,
+            bordercolor=WORKSPACE,
+            lightcolor=SIGN_BLUE,
+            darkcolor=SIGN_BLUE,
+            thickness=6
         )
-        title.pack(pady=15)
 
-        subtitle = tk.Label(
-            self.root,
-            text="AI-Based Smart Traffic Violation Detection System",
-            font=("Arial", 13),
-            bg="#101827",
-            fg="#94a3b8"
-        )
-        subtitle.pack()
+        # Header
+        header = tk.Frame(self.root, bg=WORKSPACE)
+        header.pack(fill="x", padx=24, pady=(18, 10))
 
-        self.image_frame = tk.Frame(
-            self.root,
-            bg="#1e293b",
-            width=750,
-            height=350
+        tk.Label(
+            header,
+            text="E-Challan Generator",
+            font=self.font(22, self.display_font),
+            bg=WORKSPACE,
+            fg=INK
+        ).pack(side="left")
+
+        self.status_label = tk.Label(
+            header,
+            text="Ready. Open an image or a traffic video to begin.",
+            font=self.font(11),
+            bg=WORKSPACE,
+            fg=OK
         )
-        self.image_frame.pack(pady=15)
+        self.status_label.pack(side="right")
+
+        body = tk.Frame(self.root, bg=WORKSPACE)
+        body.pack(fill="both", expand=True, padx=24, pady=(0, 20))
+
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(0, weight=1)
+
+        self.create_evidence_panel(body)
+        self.create_challan_panel(body)
+
+    def create_evidence_panel(self, parent):
+
+        evidence = tk.Frame(parent, bg=WORKSPACE)
+        evidence.grid(row=0, column=0, sticky="nsew", padx=(0, 20))
+
+        evidence.rowconfigure(0, weight=1)
+        evidence.columnconfigure(0, weight=1)
+
+        self.image_frame = tk.Frame(evidence, bg=ASPHALT)
+        self.image_frame.grid(row=0, column=0, sticky="nsew")
         self.image_frame.pack_propagate(False)
 
         self.image_label = tk.Label(
             self.image_frame,
-            text="Upload a vehicle image or traffic video",
-            font=("Arial", 16),
-            bg="#1e293b",
-            fg="white"
+            text="No evidence loaded\n\n"
+                 "Photos and videos you open appear here "
+                 "with detections marked.",
+            font=self.font(13),
+            bg=ASPHALT,
+            fg="#AEB6C2",
+            justify="center"
         )
-        self.image_label.pack(expand=True)
+        self.image_label.pack(expand=True, fill="both")
 
-        button_frame = tk.Frame(
-            self.root,
-            bg="#101827"
+        controls = tk.Frame(evidence, bg=WORKSPACE)
+        controls.grid(row=1, column=0, sticky="ew", pady=(14, 0))
+
+        self.image_button = self.make_button(
+            controls, "Open image", self.upload_image
         )
-        button_frame.pack(pady=5)
+        self.image_button.pack(side="left")
 
-        tk.Button(
-            button_frame,
-            text="UPLOAD VEHICLE IMAGE",
-            command=self.upload_image,
-            font=("Arial", 11, "bold"),
-            bg="#2563eb",
-            fg="white",
-            padx=15,
-            pady=10,
-            relief="flat"
-        ).pack(side="left", padx=8)
-
-        tk.Button(
-            button_frame,
-            text="UPLOAD TRAFFIC VIDEO",
-            command=self.upload_video,
-            font=("Arial", 11, "bold"),
-            bg="#7c3aed",
-            fg="white",
-            padx=15,
-            pady=10,
-            relief="flat"
-        ).pack(side="left", padx=8)
-
-        self.status_label = tk.Label(
-            self.root,
-            text="System Ready",
-            font=("Arial", 12),
-            bg="#101827",
-            fg="#22c55e"
+        self.video_button = self.make_button(
+            controls, "Open video", self.upload_video, primary=False
         )
-        self.status_label.pack(pady=8)
+        self.video_button.pack(side="left", padx=10)
 
-        self.plate_result_label = tk.Label(
-            self.root,
-            text="Registration Number: Not detected",
-            font=("Arial", 14, "bold"),
-            bg="#101827",
-            fg="#38bdf8",
-            wraplength=900
+        self.progress = ttk.Progressbar(
+            controls,
+            style="Signal.Horizontal.TProgressbar",
+            mode="determinate",
+            maximum=100
         )
-        self.plate_result_label.pack(pady=8)
 
-        details_frame = tk.Frame(
-            self.root,
-            bg="#1e293b",
-            padx=20,
-            pady=12
+        self.progress_label = tk.Label(
+            controls,
+            text="",
+            font=self.font(10),
+            bg=WORKSPACE,
+            fg=MUTED
         )
-        details_frame.pack(pady=10)
+
+        self.summary_label = tk.Label(
+            evidence,
+            text="",
+            font=self.font(10),
+            bg=WORKSPACE,
+            fg=MUTED,
+            justify="left",
+            anchor="w"
+        )
+        self.summary_label.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+
+    def create_challan_panel(self, parent):
+
+        panel = tk.Frame(
+            parent,
+            bg=PANEL,
+            highlightthickness=1,
+            highlightbackground=LINE,
+            width=340
+        )
+        panel.grid(row=0, column=1, sticky="ns")
+        panel.pack_propagate(False)
+
+        inner = tk.Frame(panel, bg=PANEL)
+        inner.pack(fill="both", expand=True, padx=22, pady=20)
 
         tk.Label(
-            details_frame,
-            text="VEHICLE TYPE",
-            font=("Arial", 11, "bold"),
-            bg="#1e293b",
-            fg="white"
-        ).grid(row=0, column=0, padx=15, pady=8)
+            inner,
+            text="Challan",
+            font=self.font(16, self.display_font),
+            bg=PANEL,
+            fg=INK
+        ).pack(anchor="w")
+
+        # Registration number, styled as an Indian HSRP plate
+        tk.Label(
+            inner,
+            text="Registration number",
+            font=self.font(10),
+            bg=PANEL,
+            fg=MUTED
+        ).pack(anchor="w", pady=(14, 4))
+
+        plate = tk.Frame(inner, bg=INK, padx=2, pady=2)
+        plate.pack(fill="x")
+
+        tk.Label(
+            plate,
+            text="IND",
+            font=self.font(9, self.display_font, "bold"),
+            bg=SIGN_BLUE,
+            fg="white",
+            padx=6
+        ).pack(side="left", fill="y")
+
+        self.plate_text = tk.StringVar()
+
+        self.plate_entry = tk.Entry(
+            plate,
+            textvariable=self.plate_text,
+            font=(self.plate_font, 24),
+            justify="center",
+            bg="white",
+            fg=INK,
+            insertbackground=INK,
+            relief="flat",
+            width=11
+        )
+        self.plate_entry.pack(side="left", fill="both", expand=True, ipady=4)
+
+        self.plate_result_label = tk.Label(
+            inner,
+            text="Read automatically, or type it in.",
+            font=self.font(9),
+            bg=PANEL,
+            fg=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=290
+        )
+        self.plate_result_label.pack(anchor="w", pady=(5, 0))
+
+        # Other plates found in the same evidence
+        self.plates_frame = tk.Frame(inner, bg=PANEL)
+        self.plates_frame.pack(fill="x", pady=(6, 0))
+
+        # Vehicle type
+        tk.Label(
+            inner,
+            text="Vehicle",
+            font=self.font(10),
+            bg=PANEL,
+            fg=MUTED
+        ).pack(anchor="w", pady=(16, 2))
 
         self.vehicle_type = tk.StringVar(value="Bike")
 
-        tk.OptionMenu(
-            details_frame,
-            self.vehicle_type,
-            "Bike",
-            "Car"
-        ).grid(row=0, column=1, padx=15)
+        vehicle_row = tk.Frame(inner, bg=PANEL)
+        vehicle_row.pack(anchor="w")
 
+        for label in ("Bike", "Car"):
+
+            tk.Radiobutton(
+                vehicle_row,
+                text=label,
+                variable=self.vehicle_type,
+                value=label,
+                font=self.font(11),
+                bg=PANEL,
+                fg=INK,
+                activebackground=PANEL,
+                selectcolor=PANEL,
+                highlightthickness=0
+            ).pack(side="left", padx=(0, 16))
+
+        # Violations with their fines
         tk.Label(
-            details_frame,
-            text="VIOLATION TYPE",
-            font=("Arial", 11, "bold"),
-            bg="#1e293b",
-            fg="white"
-        ).grid(row=1, column=0, padx=15, pady=8)
+            inner,
+            text="Violations",
+            font=self.font(10),
+            bg=PANEL,
+            fg=MUTED
+        ).pack(anchor="w", pady=(16, 2))
 
         self.no_helmet = tk.BooleanVar()
         self.triple_riding = tk.BooleanVar()
         self.overspeeding = tk.BooleanVar()
 
-        tk.Checkbutton(
-            details_frame,
-            text="No Helmet",
-            variable=self.no_helmet,
-            bg="#1e293b",
-            fg="white",
-            selectcolor="#334155"
-        ).grid(row=1, column=1, sticky="w")
+        violation_vars = {
+            "no_helmet": self.no_helmet,
+            "triple_riding": self.triple_riding,
+            "overspeeding": self.overspeeding
+        }
 
-        tk.Checkbutton(
-            details_frame,
-            text="Triple Riding",
-            variable=self.triple_riding,
-            bg="#1e293b",
-            fg="white",
-            selectcolor="#334155"
-        ).grid(row=2, column=1, sticky="w")
+        for key, label in VIOLATIONS:
 
-        tk.Checkbutton(
-            details_frame,
-            text="Overspeeding",
-            variable=self.overspeeding,
-            bg="#1e293b",
-            fg="white",
-            selectcolor="#334155"
-        ).grid(row=3, column=1, sticky="w")
+            row = tk.Frame(inner, bg=PANEL)
+            row.pack(fill="x", pady=1)
+
+            tk.Checkbutton(
+                row,
+                text=label,
+                variable=violation_vars[key],
+                font=self.font(11),
+                bg=PANEL,
+                fg=INK,
+                activebackground=PANEL,
+                selectcolor=PANEL,
+                highlightthickness=0
+            ).pack(side="left")
+
+            tk.Label(
+                row,
+                text=format_rupees(self.fine_calculator.fine_rates[key]),
+                font=self.font(11),
+                bg=PANEL,
+                fg=MUTED
+            ).pack(side="right")
+
+            violation_vars[key].trace_add(
+                "write",
+                lambda *args: self.update_fine_preview()
+            )
+
+        tk.Frame(inner, bg=LINE, height=1).pack(fill="x", pady=(14, 10))
+
+        total_row = tk.Frame(inner, bg=PANEL)
+        total_row.pack(fill="x")
+
+        tk.Label(
+            total_row,
+            text="Total fine",
+            font=self.font(12, weight="bold"),
+            bg=PANEL,
+            fg=INK
+        ).pack(side="left")
 
         self.fine_label = tk.Label(
-            self.root,
-            text="Total Fine: Rs. 0",
-            font=("Arial", 16, "bold"),
-            bg="#101827",
-            fg="#fbbf24"
+            total_row,
+            text=format_rupees(0),
+            font=self.font(20, self.display_font),
+            bg=PANEL,
+            fg=INK
         )
-        self.fine_label.pack(pady=8)
+        self.fine_label.pack(side="right")
 
-        tk.Button(
-            self.root,
-            text="GENERATE E-CHALLAN PDF",
+        self.generate_button = tk.Button(
+            inner,
+            text="Issue challan",
             command=self.generate_challan,
-            font=("Arial", 13, "bold"),
-            bg="#16a34a",
+            font=self.font(12, weight="bold"),
+            bg=VIOLATION,
             fg="white",
-            padx=25,
-            pady=12,
-            relief="flat"
-        ).pack(pady=12)
+            activebackground="#A31F1F",
+            activeforeground="white",
+            disabledforeground="#FBEAEA",
+            relief="flat",
+            bd=0,
+            pady=11,
+            cursor="hand2"
+        )
+        self.generate_button.pack(fill="x", side="bottom")
+
+    def update_fine_preview(self):
+
+        total = sum(
+            self.fine_calculator.fine_rates[key]
+            for key, variable in (
+                ("no_helmet", self.no_helmet),
+                ("triple_riding", self.triple_riding),
+                ("overspeeding", self.overspeeding)
+            )
+            if variable.get()
+        )
+
+        self.fine_label.configure(
+            text=format_rupees(total),
+            fg=VIOLATION if total else INK
+        )
+
+    def set_status(self, text, color=MUTED):
+
+        self.status_label.configure(text=text, fg=color)
+
+    def set_busy(self, busy):
+
+        state = "disabled" if busy else "normal"
+
+        # Faded colours make disabled buttons look unavailable
+        for button, active_bg, faded_bg in (
+            (self.image_button, SIGN_BLUE, "#8FA3C2"),
+            (self.video_button, PANEL, PANEL),
+            (self.generate_button, VIOLATION, "#D99A9A")
+        ):
+            button.configure(
+                state=state,
+                bg=faded_bg if busy else active_bg
+            )
+
+        if busy:
+            self.progress["value"] = 0
+            self.progress.pack(side="left", fill="x", expand=True, padx=(10, 8))
+            self.progress_label.pack(side="left")
+        else:
+            self.progress.pack_forget()
+            self.progress_label.pack_forget()
 
     def display_image(self, image):
 
@@ -239,7 +507,14 @@ class EChallanApp:
         )
 
         pil_image = Image.fromarray(image)
-        pil_image.thumbnail((720, 330))
+
+        # Fit the evidence viewer, whatever the window size
+        self.image_frame.update_idletasks()
+
+        max_width = max(320, self.image_frame.winfo_width() - 16)
+        max_height = max(240, self.image_frame.winfo_height() - 16)
+
+        pil_image.thumbnail((max_width, max_height))
 
         self.photo = ImageTk.PhotoImage(pil_image)
 
@@ -252,13 +527,14 @@ class EChallanApp:
 
         if self.video_processing:
             messagebox.showwarning(
-                "Video Processing",
-                "Please wait until video processing finishes."
+                "Video still processing",
+                "Wait for the current video to finish, "
+                "then open the image."
             )
             return
 
         path = filedialog.askopenfilename(
-            title="Select Vehicle Image",
+            title="Open vehicle image",
             filetypes=[
                 ("Image files", "*.jpg *.jpeg *.png")
             ]
@@ -271,14 +547,15 @@ class EChallanApp:
 
         if image is None:
             messagebox.showerror(
-                "Error",
-                "Unable to read selected image."
+                "Image could not be opened",
+                "The file is not a readable JPG or PNG image. "
+                "Choose a different file."
             )
             return
 
-        self.status_label.configure(
-            text="Detecting number plate and traffic violations...",
-            fg="#f59e0b"
+        self.set_status(
+            "Reading number plates and checking riders...",
+            WAITING
         )
 
         self.root.update_idletasks()
@@ -375,33 +652,43 @@ class EChallanApp:
                 )
             )
 
+            self.overspeeding.set(False)
+
+            if motorcycles:
+                self.vehicle_type.set("Bike")
+
             self.image_path = path
             self.current_video_path = None
 
             self.display_image(output)
             self.show_plate_results()
 
-            messagebox.showinfo(
-                "Automatic Violation Detection",
-                f"Motorcycles detected: {len(motorcycles)}\n"
-                f"Riders detected: {rider_count}\n"
-                f"Without helmet: {no_helmet_count}\n"
-                f"Uncertain helmet results: {uncertain_count}\n"
-                f"Triple riding: "
-                f"{'YES' if self.triple_riding.get() else 'NO'}"
+            self.summary_label.configure(
+                text=(
+                    f"{os.path.basename(path)}:  "
+                    f"{len(motorcycles)} motorcycle(s), "
+                    f"{rider_count} rider(s), "
+                    f"{no_helmet_count} without helmet"
+                    + (
+                        f", {uncertain_count} unclear"
+                        if uncertain_count else ""
+                    )
+                    + (
+                        ", triple riding"
+                        if self.triple_riding.get() else ""
+                    )
+                    + ". Check the violations before issuing."
+                )
             )
 
         except Exception as error:
 
             messagebox.showerror(
-                "Image Detection Error",
+                "Image detection failed",
                 str(error)
             )
 
-            self.status_label.configure(
-                text="Image processing failed",
-                fg="#ef4444"
-            )
+            self.set_status("Image detection failed.", VIOLATION)
 
     # ---------------------------------------
     # LIVE VIDEO PROCESSING
@@ -411,13 +698,13 @@ class EChallanApp:
 
         if self.video_processing:
             messagebox.showwarning(
-                "Processing",
+                "Video still processing",
                 "A video is already being processed."
             )
             return
 
         video_path = filedialog.askopenfilename(
-            title="Select Traffic Video",
+            title="Open traffic video",
             filetypes=[
                 ("Video files", "*.mp4 *.avi *.mov *.mkv")
             ]
@@ -441,16 +728,22 @@ class EChallanApp:
             except queue.Empty:
                 break
 
-        self.status_label.configure(
-            text="Video playing — AI detection in progress...",
-            fg="#f59e0b"
+        self.set_status("Analysing video...", WAITING)
+
+        self.summary_label.configure(
+            text=f"{os.path.basename(video_path)}:  "
+                 f"tracking vehicles, reading plates and "
+                 f"estimating speed."
         )
 
+        self.plate_text.set("")
+
         self.plate_result_label.configure(
-            text="Detecting vehicles and number plates..."
+            text="Plates will appear when the video finishes."
         )
 
         self.video_processing = True
+        self.set_busy(True)
 
         worker = threading.Thread(
             target=self.video_worker,
@@ -488,11 +781,11 @@ class EChallanApp:
 
     def send_video_frame(self, frame, frame_number=None, total_frames=None):
 
+        event = ("frame", (frame, frame_number, total_frames))
+
         try:
 
-            self.video_queue.put_nowait(
-                ("frame", frame)
-            )
+            self.video_queue.put_nowait(event)
 
         except queue.Full:
 
@@ -502,9 +795,7 @@ class EChallanApp:
                 pass
 
             try:
-                self.video_queue.put_nowait(
-                    ("frame", frame)
-                )
+                self.video_queue.put_nowait(event)
             except queue.Full:
                 pass
 
@@ -518,19 +809,36 @@ class EChallanApp:
 
                 if event == "frame":
 
-                    self.display_image(data)
+                    frame, frame_number, total_frames = data
+
+                    self.display_image(frame)
+
+                    if frame_number and total_frames:
+
+                        percent = min(
+                            100,
+                            frame_number * 100 / total_frames
+                        )
+
+                        self.progress["value"] = percent
+                        self.progress_label.configure(
+                            text=f"{percent:.0f}%"
+                        )
 
                 elif event == "done":
 
                     output_path, detected_plates = data
 
                     self.video_processing = False
+                    self.set_busy(False)
+
                     self.current_video_path = output_path
                     self.detected_plates = sorted(detected_plates)
 
                     summary = (
                         self.video_processor.last_violation_summary
                     )
+                    counts = self.video_processor.last_summary
 
                     self.no_helmet.set(
                         summary.get("without_helmet", 0) > 0
@@ -544,30 +852,30 @@ class EChallanApp:
                         summary.get("overspeeding", False)
                     )
 
+                    if counts.get("motorcycles") and not counts.get("cars"):
+                        self.vehicle_type.set("Bike")
+                    elif counts.get("cars") and not counts.get("motorcycles"):
+                        self.vehicle_type.set("Car")
+
                     self.show_plate_results()
 
                     top_speed = summary.get("top_speed")
 
                     speed_text = (
-                        f"{top_speed:.0f} km/h"
+                        f"top speed about {top_speed:.0f} km/h"
                         if top_speed is not None
-                        else "Not measured"
+                        else "speed not measured"
                     )
 
-                    messagebox.showinfo(
-                        "Video Completed",
-                        f"AI video processing completed!\n\n"
-                        f"Plates detected: {len(self.detected_plates)}\n"
-                        f"Without helmet: "
-                        f"{summary.get('without_helmet', 0)}\n"
-                        f"Triple riding: "
-                        f"{'YES' if self.triple_riding.get() else 'NO'}\n"
-                        f"Top speed (approx.): {speed_text}\n"
-                        f"Overspeeding (> {summary.get('speed_limit')} km/h): "
-                        f"{summary.get('overspeeding_count', 0)} vehicle(s)\n\n"
-                        f"Please review the checkboxes before "
-                        f"generating the challan.\n\n"
-                        f"Processed video saved at:\n{output_path}"
+                    self.summary_label.configure(
+                        text=(
+                            f"{counts.get('total_vehicles', 0)} vehicle(s), "
+                            f"{summary.get('without_helmet', 0)} rider(s) "
+                            f"without helmet, {speed_text} "
+                            f"(limit {summary.get('speed_limit')} km/h, "
+                            f"{summary.get('overspeeding_count', 0)} over). "
+                            f"Saved to {output_path}"
+                        )
                     )
 
                     return
@@ -575,14 +883,12 @@ class EChallanApp:
                 elif event == "error":
 
                     self.video_processing = False
+                    self.set_busy(False)
 
-                    self.status_label.configure(
-                        text="Video processing failed",
-                        fg="#ef4444"
-                    )
+                    self.set_status("Video processing failed.", VIOLATION)
 
                     messagebox.showerror(
-                        "Video Processing Error",
+                        "Video processing failed",
                         data
                     )
 
@@ -601,32 +907,61 @@ class EChallanApp:
     # NUMBER PLATE RESULTS
     # ---------------------------------------
 
+    def use_plate(self, plate):
+
+        self.plate_text.set(plate)
+
     def show_plate_results(self):
+
+        for widget in self.plates_frame.winfo_children():
+            widget.destroy()
 
         if self.detected_plates:
 
-            self.plate_result_label.configure(
-                text="Detected Registration Numbers:\n"
-                + "\n".join(self.detected_plates),
-                fg="#22c55e"
-            )
+            self.plate_text.set(self.detected_plates[0])
 
-            self.status_label.configure(
-                text="Number plate detection completed",
-                fg="#22c55e"
-            )
+            if len(self.detected_plates) > 1:
+
+                self.plate_result_label.configure(
+                    text=f"{len(self.detected_plates)} plates found. "
+                         f"Pick the vehicle that broke the rule:"
+                )
+
+                for plate in self.detected_plates:
+
+                    tk.Button(
+                        self.plates_frame,
+                        text=plate,
+                        command=lambda p=plate: self.use_plate(p),
+                        font=self.font(10, weight="bold"),
+                        bg=WORKSPACE,
+                        fg=INK,
+                        activebackground=LINE,
+                        relief="flat",
+                        bd=0,
+                        padx=8,
+                        pady=3,
+                        cursor="hand2"
+                    ).pack(side="left", padx=(0, 6), pady=2)
+
+            else:
+
+                self.plate_result_label.configure(
+                    text="Read automatically. Correct it if needed."
+                )
+
+            self.set_status("Detection complete.", OK)
 
         else:
 
+            self.plate_text.set("")
+
             self.plate_result_label.configure(
-                text="Registration Number: Not detected",
-                fg="#f59e0b"
+                text="No readable plate found. Type the number "
+                     "from the evidence."
             )
 
-            self.status_label.configure(
-                text="No readable number plate found",
-                fg="#f59e0b"
-            )
+            self.set_status("Detection complete, no plate read.", WAITING)
 
     # ---------------------------------------
     # GENERATE E-CHALLAN PDF
@@ -636,16 +971,21 @@ class EChallanApp:
 
         if self.video_processing:
             messagebox.showwarning(
-                "Please Wait",
-                "Video processing is still running."
+                "Video still processing",
+                "Wait for the video to finish before issuing a challan."
             )
             return
 
-        if not self.detected_plates:
+        registration_number = "".join(
+            self.plate_text.get().upper().split()
+        )
+
+        if not registration_number:
 
             messagebox.showwarning(
-                "Missing Registration Number",
-                "Please upload an image or video first."
+                "Registration number missing",
+                "Open an image or video, or type the registration "
+                "number into the plate field."
             )
             return
 
@@ -663,81 +1003,10 @@ class EChallanApp:
         if not selected_violations:
 
             messagebox.showwarning(
-                "Missing Violation",
-                "Please select at least one violation."
+                "No violation selected",
+                "Tick at least one violation to issue a challan."
             )
             return
-
-        if len(self.detected_plates) > 1:
-
-            selection_window = tk.Toplevel(self.root)
-            selection_window.title("Select Vehicle")
-            selection_window.geometry("400x300")
-            selection_window.configure(bg="#1e293b")
-            selection_window.transient(self.root)
-            selection_window.grab_set()
-
-            tk.Label(
-                selection_window,
-                text="Multiple Vehicles Detected",
-                font=("Arial", 15, "bold"),
-                bg="#1e293b",
-                fg="white"
-            ).pack(pady=15)
-
-            tk.Label(
-                selection_window,
-                text="Select the vehicle involved in the violation:",
-                font=("Arial", 11),
-                bg="#1e293b",
-                fg="white"
-            ).pack(pady=5)
-
-            selected_plate = tk.StringVar(
-                value=self.detected_plates[0]
-            )
-
-            for plate in self.detected_plates:
-
-                tk.Radiobutton(
-                    selection_window,
-                    text=plate,
-                    variable=selected_plate,
-                    value=plate,
-                    font=("Arial", 12),
-                    bg="#1e293b",
-                    fg="white",
-                    selectcolor="#334155"
-                ).pack(anchor="w", padx=70, pady=4)
-
-            selection_result = {"plate": None}
-
-            def confirm_selection():
-
-                selection_result["plate"] = selected_plate.get()
-                selection_window.destroy()
-
-            tk.Button(
-                selection_window,
-                text="CONFIRM VEHICLE",
-                command=confirm_selection,
-                bg="#16a34a",
-                fg="white",
-                font=("Arial", 11, "bold"),
-                padx=15,
-                pady=8
-            ).pack(pady=15)
-
-            self.root.wait_window(selection_window)
-
-            registration_number = selection_result["plate"]
-
-            if not registration_number:
-                return
-
-        else:
-
-            registration_number = self.detected_plates[0]
 
         if self.vehicle_type.get() == "Bike":
             vehicle = Bike(registration_number)
@@ -772,34 +1041,42 @@ class EChallanApp:
             evidence_path
         )
 
-        total_fine, breakdown = (
-            self.fine_calculator.calculate_fine(
-                violations
-            )
-        )
-
-        self.fine_label.configure(
-            text=f"Total Fine: Rs. {total_fine}"
-        )
-
         try:
 
             pdf_path = challan.generate_pdf()
 
-            messagebox.showinfo(
-                "Challan Generated Successfully",
-                f"PDF created successfully!\n\n"
-                f"Registration Number: {registration_number}\n"
-                f"Total Fine: Rs. {total_fine}\n\n"
-                f"Saved at:\n{pdf_path}"
-            )
-
         except Exception as error:
 
             messagebox.showerror(
-                "PDF Generation Error",
+                "Challan could not be issued",
                 str(error)
             )
+            return
+
+        self.set_status(
+            f"Challan issued for {registration_number}.",
+            OK
+        )
+
+        if messagebox.askyesno(
+            "Challan issued",
+            f"Challan for {registration_number}, "
+            f"total fine {format_rupees(challan.total_fine)}.\n\n"
+            f"Saved to {pdf_path}\n\n"
+            f"Open the PDF now?"
+        ):
+            self.open_file(pdf_path)
+
+    def open_file(self, path):
+
+        path = os.path.abspath(path)
+
+        if sys.platform.startswith("win"):
+            os.startfile(path)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", path])
+        else:
+            subprocess.Popen(["xdg-open", path])
 
     def close_app(self):
 

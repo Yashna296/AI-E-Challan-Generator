@@ -2,6 +2,18 @@
 import cv2
 import easyocr
 import re
+import warnings
+
+# Harmless torch warnings that EasyOCR triggers on CPU
+warnings.filterwarnings("ignore", message=".*quantize_per_tensor.*")
+warnings.filterwarnings("ignore", message=".*pin_memory.*")
+
+# Characters OCR commonly confuses, used to fix a plate
+# depending on whether a letter or a digit belongs there
+TO_DIGIT = {"O": "0", "D": "0", "Q": "0", "I": "1", "L": "1",
+            "Z": "2", "S": "5", "B": "8", "G": "6", "T": "7"}
+TO_LETTER = {"0": "O", "1": "I", "2": "Z", "5": "S",
+             "8": "B", "6": "G", "7": "T", "4": "A"}
 
 
 class OCRReader:
@@ -16,6 +28,26 @@ class OCRReader:
         )
 
         print("OCR model loaded successfully!")
+
+    def correct_plate(self, text):
+
+        # Standard Indian format: 2 letters, 2 digits,
+        # 1-3 letters, 4 digits (e.g. MH12AB1234)
+        if not 9 <= len(text) <= 11:
+            return text
+
+        layout = "LLDD" + "L" * (len(text) - 8) + "DDDD"
+
+        corrected = "".join(
+            TO_DIGIT.get(char, char) if kind == "D"
+            else TO_LETTER.get(char, char)
+            for char, kind in zip(text, layout)
+        )
+
+        if re.fullmatch(r"[A-Z]{2}\d{2}[A-Z]{1,3}\d{4}", corrected):
+            return corrected
+
+        return text
 
     def read_plate(self, image, box):
 
@@ -97,6 +129,8 @@ class OCRReader:
 
         if match:
             plate_text = match.group()
+
+        plate_text = self.correct_plate(plate_text)
 
         confidence = sum(
             result[2] for result in results

@@ -28,7 +28,7 @@ class VehicleTracker:
         # lane calibration is given.
         self.vehicle_sizes = {
             "Car": (1.8, 1.5),
-            "Motorcycle": (0.8, 1.1),
+            "Motorcycle": (0.8, 1.3),
             "Bus": (2.5, 3.2),
             "Truck": (2.5, 3.0)
         }
@@ -209,7 +209,6 @@ class VehicleTracker:
 
                 if (
                     track["tracker_id"] == tracker_id
-                    and track["type"] == vehicle_type
                     and 0 <= age <= self.max_track_age
                     and stable_id not in self.matched_this_frame
                 ):
@@ -227,9 +226,6 @@ class VehicleTracker:
                 age = frame_number - track["last_frame"]
 
                 if age < 0 or age > self.max_track_age:
-                    continue
-
-                if track["type"] != vehicle_type:
                     continue
 
                 old_box = track["box"]
@@ -270,7 +266,7 @@ class VehicleTracker:
 
             self.stable_tracks[best_match] = {
                 "tracker_id": tracker_id,
-                "type": vehicle_type,
+                "type_counts": {vehicle_type: 1},
                 "box": box,
                 "center": center,
                 "last_frame": frame_number
@@ -281,7 +277,9 @@ class VehicleTracker:
             track = self.stable_tracks[best_match]
 
             track["tracker_id"] = tracker_id
-            track["type"] = vehicle_type
+            track["type_counts"][vehicle_type] = (
+                track["type_counts"].get(vehicle_type, 0) + 1
+            )
             track["box"] = box
             track["center"] = center
             track["last_frame"] = frame_number
@@ -349,6 +347,11 @@ class VehicleTracker:
                     tracker_id,
                     frame_number
                 )
+
+                # YOLO sometimes flips the class of the same vehicle
+                # between frames, so use the type seen most often.
+                type_counts = self.stable_tracks[stable_id]["type_counts"]
+                vehicle_type = max(type_counts, key=type_counts.get)
 
                 position = self.get_vehicle_center(vehicle_box)
 
